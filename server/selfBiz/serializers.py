@@ -83,12 +83,14 @@ class RepairJobSerializer(serializers.ModelSerializer):
     class Meta:
         model = RepairJob
         fields = "__all__"
+        read_only_fields=['id','business']
 
 class ExpensesSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Expenses
         fields = "__all__"
+        read_only_fields=['business']
 
 class OwnerWithdrawalSerializer(serializers.ModelSerializer):
 
@@ -100,13 +102,14 @@ class RecieveIncomeSerializer(serializers.ModelSerializer):
     amount=serializers.DecimalField(max_digits=14,decimal_places=2)
     description=serializers.CharField(required=False, allow_blank=True)
 
-class PurchaseStockSerializer(serializers.ModelSerializer):
+class PurchaseStockSerializer(serializers.Serializer):
     product_id=serializers.IntegerField()
     quantity=serializers.IntegerField(min_value=1)
 
 class SellProductSerializer(serializers.Serializer):
     product_id = serializers.IntegerField()
     quantity = serializers.IntegerField(min_value=1)
+    selling_price = serializers.DecimalField(max_digits=12, decimal_places=2)
 
 class OwnerWithdrawSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=14, decimal_places=2)

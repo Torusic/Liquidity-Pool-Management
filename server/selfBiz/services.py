@@ -1,6 +1,6 @@
 from decimal import Decimal
 from django.db import transaction
-from.models import LiquidityPool, Transaction,Expenses,OwnerWithdrawal
+from.models import Business, LiquidityPool, Transaction,Expenses,OwnerWithdrawal
 
 LIQUIDITY_PERCENT=Decimal('0.30')
 OPERATIONS_PERCENT=Decimal('0.30')
@@ -8,37 +8,43 @@ GROWTH_PERCENT=Decimal('0.15')
 OWNER_PERCENT=Decimal('0.15')
 EMERGENCY_PERCENT=Decimal('0.10')
 
+
 #get business liquidity pool
 def get_pool(business):
-    return LiquidityPool.objects.get(business=business)
+    return business.liquidity_pool
 
 #all money first enter liqidity pool
 @transaction.atomic
-def recieve_income(business, amount,description=""):
+def recieve_income(business,transaction_type, amount,description=""):
     amount=Decimal(str(amount))
 
     pool=business.liquidity_pool
+    if amount <= 0:
+       raise ValueError("Amount must be greater than zero.")
 
-    Transaction.objects.create(
+    transaction=Transaction.objects.create(
         business=business,
+        transaction_type=transaction_type,
         amount=amount,
         description=description
     )
 
     pool.total_balance+=amount
-    pool.liquidity_floor+=amount*LIQUIDITY_PERCENT
-    pool.operations_balance+=amount*OPERATIONS_PERCENT
-    pool.growth_balance+=amount*GROWTH_PERCENT
-    pool.owner_balance+=amount*OPERATIONS_PERCENT
-    pool.emergency_balance+=amount*EMERGENCY_PERCENT
+    pool.liquidity_floor += amount * LIQUIDITY_PERCENT
+    pool.operations_balance += amount * OPERATIONS_PERCENT
+    pool.growth_balance += amount * GROWTH_PERCENT
+    pool.owner_balance += amount * OWNER_PERCENT
+    pool.emergency_balance += amount * EMERGENCY_PERCENT
     pool.save()
 
-    return pool
+    return pool,transaction
 
 #check whether business can spend
 def can_spend(business,amount):
     amount=Decimal(str(amount))
     pool=get_pool(business)
+    if amount <= 0:
+       raise ValueError("Amount must be greater than zero.")
 
     remaining=pool.total_balance-amount
 
@@ -54,42 +60,53 @@ def purchase_stock(product,quantity):
     total_cost=product.buying_price*quantity
 
     if not can_spend(business,total_cost):
-        return ValueError("Liquidity Protection Triggered !!!")
+        raise ValueError("Liquidity Protection Triggered !!!")
+    if total_cost > pool.operations_balance:
+        raise ValueError("Insufficient operational funds.")
     product.stock_quantity+=quantity
     product.save()
+    
+    transaction=Transaction.objects.create(
+        business=business,
+        transaction_type='stock_purchase',
+        amount=total_cost,
+        description=f"Purchased {quantity} x {product.name}"
+    )
 
     pool.total_balance-=total_cost
-    pool.operations_balance-=total_cost
+    pool.operations_balance -= total_cost 
     pool.save()
 
-    return total_cost
+    return total_cost,transaction
 
 #sell product
 @transaction.atomic
-def sell_product(product,quantity):
+def sell_product(product,quantity,selling_price):
     quantity=int(quantity)
+    selling_price = Decimal(str(selling_price))
     
-    if quantity<product.stock_quantity:
-        return ValueError("Not enough stock")
+    if quantity>product.stock_quantity:
+        raise ValueError("Not enough stock")
     
-    revenue=product.selling_price*quantity
+    revenue=selling_price*quantity
     cost=product.buying_price*quantity
     profit=revenue-cost
     
     product.stock_quantity-=quantity
     product.save()
 
-    recieve_income(
+    pool,transaction=recieve_income(
         business=product.business,
+        transaction_type="sale",
         amount=revenue,
         description=f"Sale of {product.name}"
     )
 
-    pool=get_pool(product.business)
+    
     pool.accumulated_profit+=profit
     pool.save()
 
-    return profit
+    return profit,transaction
 
 #complete repair job
 @transaction.atomic
@@ -101,55 +118,74 @@ def complete_repair(job):
     cost=job.labor_cost+job.parts_cost
     profit=revenue-cost
 
-    recieve_income(
+    pool,transaction=recieve_income(
         business=job.business,
+        transaction_type="repair",
         amount=revenue,
         description=f"Repair service - {job.device}"
     )
+    
 
-    pool=get_pool(job.business)
+    
     pool.accumulated_profit+=profit
     pool.save()
 
     job.is_completed=True
     job.save()
 
-    return profit
+    return profit,transaction
 
 #Record expense
 @transaction.atomic
-def record_expense(business, title, amount, notes=""):
+def record_expense(business, title,category, amount, notes=""):
     amount=Decimal(str(amount))
-    
+    pool=get_pool(business)
     if not can_spend(business, amount):
-        return ValueError("Liquidity floor protection triggered !!!")
+        raise ValueError("Liquidity floor protection triggered !!!")
+    if amount <= 0:
+       raise ValueError("Amount must be greater than zero.")
+    if amount > pool.operations_balance:
+      raise ValueError("Insufficient operational funds.")
     
     expense=Expenses.objects.create(
         business=business,
         title=title,
+        category=category,
         amount=amount,
         notes=notes
     )
+    transaction=Transaction.objects.create(
+        business=business,
+        transaction_type="expense",
+        amount=amount,
+        description=f"{title}-({category})"
+    )
 
-    pool=get_pool(business)
+    
     pool.total_balance-=amount
-    pool.operational_balance-=amount
-    pool.accumulated_profit-=amount
+    pool.operations_balance -= amount
+    pool.accumulated_profit -= amount
+    
 
     pool.save()
-    return expense
+    return expense,transaction
 
 #owner withdrawal
 @transaction.atomic
-def withraw_owner_money(business, amount):
+def withdraw_owner_money(business, amount):
     amount=Decimal(str(amount))
     pool=get_pool(business)
+    if amount <= 0:
+       raise ValueError("Amount must be greater than zero.")
 
     if amount>pool.owner_balance:
-        return ValueError("Amount excceds Owner's available balance")
+        raise ValueError("Amount excceds Owner's available balance")
+    if not can_spend(business, amount):
+       raise ValueError("Withdrawal would violate the liquidity floor.")
     
-    pool.owner_balance-=amount
+    
     pool.total_balance-=amount
+    pool.owner_balance -= amount
 
     pool.save()
 
